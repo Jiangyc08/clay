@@ -41,6 +41,7 @@ from clay.learning.circuit_library import material_bbox, validate_library
 from clay.learning.circuit_verify import verify_circuit_layout
 from clay.learning.contact_primitives import materialize, turn
 from clay.learning.diffusion_chains import chains_report, diffusion_chains, fold_devices
+from clay.learning.guard_ring import add_guard_ring
 from clay.learning.relations import relation_effects
 from clay.learning.symmetry import netlist_symmetry
 
@@ -102,14 +103,20 @@ def assemble(circuit, library, pack, *, fold_target=None, axis=None, symmetry=No
     # A missing contact policy is refused by the constructor that needs it
     # (call() names the missing ContactPolicy), not up front: an alternative
     # constructor with its own library may not need it at all (S5).
-    policy = library["contact_policies"].get(pack.pdk_id)
     effects = relation_effects(library)
+    policy = effects.effective_contact_policy(library["contact_policies"].get(pack.pdk_id))
     keep_gates = orient and effects.keep_gates
+    gated_classes = effects.gated_classes(GATED)
+    effective_turns = effects.effective_turn_classes(turn_classes)
     sym = symmetry if effects.enforce_mirror_pairs else None
     fingers = fold_devices(circuit, fold_target, pack=pack)
-    chains = diffusion_chains(fingers, sym, share=share)
+    chains = diffusion_chains(fingers, sym, share=share,
+                              edge_dummies=effects.enforce_edge_dummies,
+                              isolate_subcircuits=effects.isolate_subcircuits,
+                              diff_pair_pattern=effects.diff_pair_pattern)
     index = _index()
-    units = placement_units(chains, circuit, sym, chain_classes=_chain_classes(index))
+    units = placement_units(chains, circuit, sym, chain_classes=_chain_classes(index),
+                            isolate_subcircuits=effects.isolate_subcircuits)
     held = {**(held or {}), "Pack": pack}
     if policy is not None:
         held["ContactPolicy"] = policy
@@ -117,25 +124,53 @@ def assemble(circuit, library, pack, *, fold_target=None, axis=None, symmetry=No
     if style is not None:
         held["ResistorStyle"] = style
     constructors = dict(constructors or {})
-    mirror_axis = "y" if axis == "vertical" else "x"
     spaces = {}
     for u in units:
         if u.mirror_of:
+            unit_m_axis = effects.unit_mirror_axis(u.cls, axis)
             spaces[u.name] = mirror_space(u.name, spaces[u.mirror_of], pack=pack,
-                                          axis=mirror_axis, net_map=sym.net_map, well=u.well,
+                                          axis=unit_m_axis, net_map=sym.net_map, well=u.well,
                                           sources=list(u.sources))
             continue
         maker = (index.table[constructors[u.cls]] if u.cls in constructors
                  else dispatch(index, "Row", u.cls))
         row = call(maker, {**held, u.kind: u.payload})
-        if u.cls in turn_classes and not orient:
+        if u.well is not None:
+            row["well_domain"] = u.well
+        if not orient and u.cls in effective_turns:
             row = turn(row, 1)
+            if u.well is not None:
+                row["well_domain"] = u.well
         is_centred = sym is not None and axis is not None and u.self_symmetric and u.paired
         spaces[u.name] = block_space(
             u.name, u.cls, row, pack=pack, well=u.well, self_symmetric=u.self_symmetric,
-            sources=list(u.sources), keep_gates=keep_gates and u.cls in GATED,
+            sources=list(u.sources), keep_gates=keep_gates and u.cls in gated_classes,
             keep_axis_symmetry=orient and is_centred, orient=orient)
-    intents = placement_intents(units, sym, axis=axis, soft_centre=effects.soft_centre_unpaired)
+    intents = placement_intents(
+        units, sym, axis=axis, soft_centre=effects.soft_centre_unpaired,
+        centre_fixed_mode=effects.centre_fixed_mode,
+        co_cell_stack=effects.co_cell_stack,
+        mirror_pair_proximity=effects.mirror_pair_proximity,
+        proximity_margin_active_spaces=effects.proximity_margin_active_spaces,
+        net_proximity=effects.net_proximity,
+        net_proximity_max_fanout=effects.net_proximity_max_fanout,
+        net_proximity_weight=effects.net_proximity_weight,
+        subcircuit_colocation_weight=effects.subcircuit_colocation_weight,
+        passive_envelope=effects.passive_envelope,
+        passive_overhang_ratio=effects.passive_overhang_ratio,
+        aspect_ratio=effects.aspect_ratio,
+        aspect_min_ratio=effects.aspect_min_ratio,
+        aspect_max_ratio=effects.aspect_max_ratio,
+        routing_channel=effects.routing_channel,
+        routing_channel_tracks=effects.routing_channel_tracks,
+        routing_passive_gap_tracks=effects.routing_passive_gap_tracks,
+        cmos_row_stack=effects.cmos_row_stack,
+        cmos_row_gap_tracks=effects.cmos_row_gap_tracks,
+        signal_flow=effects.signal_flow,
+        signal_flow_weight=effects.signal_flow_weight,
+        signal_flow_hard_gap=effects.signal_flow_hard_gap,
+        circuit=circuit, spaces=spaces, pack=pack,
+    )
     identity = chosen(spaces, {})
     return {"fingers": fingers, "chains": chains, "units": units, "spaces": spaces,
             "rows": {n: v.row for n, v in identity.items()},
@@ -183,6 +218,15 @@ def evaluate(circuit, library, pack, candidate, *, seconds, workers=8, hint=None
     a["blocks"] = {n: v.block for n, v in pick.items()}
     layout = materialize(a["rows"], placed.origins_nm, pack=pack, cell_name=circuit.name,
                          merge="close")
+    effects = relation_effects(library)
+    gr_summary = None
+    if effects.guard_ring != "off":
+        gr_summary = add_guard_ring(
+            layout, circuit, pack,
+            mode=effects.guard_ring, wells_nm=placed.wells_nm,
+            margin_factor=effects.guard_ring_margin_factor,
+            contact_pitch_factor=effects.guard_ring_contact_pitch_factor,
+        )
     result = {"candidate": candidate, "chains": a["chains_report"],
               "blocks": len(a["blocks"]), "pairs": len(a["pairs"]),
               "centred": len(a["centred"]), "soft_centred": len(a["soft"]),
@@ -192,11 +236,13 @@ def evaluate(circuit, library, pack, candidate, *, seconds, workers=8, hint=None
               "orientation_combinations": count_combinations(spaces),
               "variant_index": dict(placed.variant_index),
               "origins_nm": placed.origins_nm}
+    if gr_summary is not None:
+        result["guard_ring"] = gr_summary
     if output is not None:
         write_gds(layout, output)
         layout = db.Layout()
         layout.read(str(output))
-    v = verify_circuit_layout(layout, circuit, pack)
+    v = verify_circuit_layout(layout, circuit, pack, wells_nm=placed.wells_nm)
     bbox = material_bbox(layout, pack)
     area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
     result.update({"verification": v, "material_bbox_nm": bbox, "area_nm2": area,
@@ -294,6 +340,10 @@ def search_constructions(circuit, library, pack, *, symmetry, quick_seconds=15.0
     validate_library(library)
     sym = symmetry
     effects = relation_effects(library)
+    # The solver optimizes the core. Tap placement may extend wells and
+    # change the ordering of final areas, so materialize every guarded candidate.
+    if effects.guard_ring != "off":
+        prune = False
     enforce_pairs = effects.enforce_mirror_pairs and sym is not None
     if not enforce_pairs:
         axes = [None]
@@ -496,7 +546,7 @@ def finalize(circuit, library, pack, output, search, chosen, *, quick_seconds=15
     write_gds(best["layout"], output)
     readback = db.Layout()
     readback.read(str(output))
-    v = verify_circuit_layout(readback, circuit, pack)
+    v = verify_circuit_layout(readback, circuit, pack, wells_nm=best["result"]["solver"]["wells_nm"])
     bbox = material_bbox(readback, pack)
     if not v["passed"]:
         raise ValueError(f"readback verification failed: {v['failed']}")
@@ -513,7 +563,8 @@ def finalize(circuit, library, pack, output, search, chosen, *, quick_seconds=15
             "decider": certificate,
             "chains": [c.as_dict() for c in a["chains"]],
             "blocks": {n: b.as_dict() for n, b in a["blocks"].items()},
-            "learned_used": {"contact_policy": library["contact_policies"].get(pack.pdk_id),
+            "learned_used": {"contact_policy": relation_effects(library).effective_contact_policy(
+                                 library["contact_policies"].get(pack.pdk_id)),
                              "relations": {k: v["decision"]
                                            for k, v in library["relations"].items()},
                              "resistor_style": library["resistor_style"].get(pack.pdk_id)},
@@ -563,6 +614,9 @@ def _certificate(records, best, settled, folds, axes, orientation_search, trace,
     (GLOBAL_COORDINATOR_DESIGN_zh.md §8.1, step S0).
     """
     rows, open_ = [], []
+    guarded = "guard_ring" in best["result"]
+    if guarded:
+        open_.append("guard ring added after placement: solver optimality covers core area only")
     for r in records:
         row = {"candidate": r["candidate"], "kind": r["kind"]}
         if r["kind"] == "solved":
@@ -575,7 +629,7 @@ def _certificate(records, best, settled, folds, axes, orientation_search, trace,
         if r.get("fallback"):
             row["fallback"] = r["fallback"]
         if r is best:
-            proven_winner = r["status"] == "OPTIMAL" and not r.get("fallback")
+            proven_winner = not guarded and r["status"] == "OPTIMAL" and not r.get("fallback")
             row["settled"] = "winner" if proven_winner else "winner (not proven optimal)"
             if r.get("fallback"):
                 open_.append(f"{r['candidate']}: winner is the fixed-orientation fallback")
@@ -585,7 +639,8 @@ def _certificate(records, best, settled, folds, axes, orientation_search, trace,
             row["settled"] = (f"area {r['area']} > best {best['area']}: canonical placement "
                               "not run (it only picks among equal-area placements)")
         elif r["kind"] == "solved" and r["verified"] and r["status"] == "OPTIMAL" and not r.get("fallback"):
-            row["settled"] = "solved optimal, not better"
+            row["settled"] = ("core optimal, guarded area not better" if guarded
+                              else "solved optimal, not better")
         elif settled(r, best):
             row["settled"] = f"bound {r['bound']} > best {best['area']}"
         else:
@@ -630,9 +685,12 @@ def _certificate(records, best, settled, folds, axes, orientation_search, trace,
                      if symmetry is not None else "")
                   + "."),
         "fixed_choices": fixed_choices,
-        "search": "per candidate: joint orientation+position CP-SAT; between candidates: "
-                  "best-first branch and bound on the CP-SAT lower bound (strict: a bound "
-                  "equal to the best area is not pruned)",
+        "search": ("per candidate: joint orientation+position CP-SAT on core area; "
+                   "compare all verified layouts by material area after guard ring insertion"
+                   if guarded else
+                   "per candidate: joint orientation+position CP-SAT; between candidates: "
+                   "best-first branch and bound on the CP-SAT lower bound (strict: a bound "
+                   "equal to the best area is not pruned)"),
         # The priority order used to compare solutions and candidates
         # (GLOBAL_COORDINATOR_DESIGN_zh.md §2.1), and the winner's vector.
         "objective": ["hard_constraints", "area_nm2", "soft_relation_cost",
