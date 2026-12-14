@@ -34,6 +34,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from clay.learning.circuit_cli import generate, load_contract, parse_sample  # noqa: E402
+from clay.learning.intent_profiles import (  # noqa: E402
+    COMPARATOR_GUIDED_V1,
+    profile_relations,
+)
 
 
 DEFAULT_CONTRACT = ROOT / "data" / "primitive_generalization" / "comparator" / "contract.json"
@@ -57,6 +61,34 @@ INTENT_CASES: Dict[str, Dict[str, Any]] = {
             "diff_pair_pattern": {"decision": "common_centroid"},
             "mirror_pair_proximity": {"decision": "tight", "margin_active_spaces": 4.0},
         },
+    },
+    "common_centroid": {
+        "description": "Only reorder symmetric differential-pair dipoles for a common centroid.",
+        "relations": {
+            "diff_pair_pattern": {"decision": "common_centroid"},
+        },
+    },
+    "pair_proximity_soft": {
+        "description": "Only pull mirrored MOS pairs together with a soft Stage-2 objective.",
+        "relations": {
+            "mirror_pair_proximity": {"decision": "soft", "margin_active_spaces": 4.0},
+        },
+    },
+    "net_proximity": {
+        "description": "Only minimise local-net and sibling-subcircuit HPWL in Stage-2.",
+        "relations": {
+            "net_proximity": {
+                "decision": "hpwl",
+                "max_net_fanout": 6,
+                "weight": 2,
+                "subcircuit_weight": 2,
+            },
+        },
+    },
+    "comparator_guided": {
+        "description": "Candidate comparator profile: common-centroid fingers, soft pair proximity, and local-net HPWL.",
+        "profile": COMPARATOR_GUIDED_V1,
+        "relations": profile_relations(COMPARATOR_GUIDED_V1),
     },
     "contact_density": {
         "description": "Fill every legal source/drain contact slot.",
@@ -442,14 +474,19 @@ def markdown_summary(summary: Mapping[str, Any]) -> str:
         "even then, routing and electrical performance remain outside the proof.",
         "- Intent effects are sampled on one source. They do not establish generalization to "
         "other comparators and the test sample must not be used for model fitting.",
-        "- The `matching` bundle changes two relations together. A follow-up must ablate "
-        "`common_centroid` and tight proximity separately before either becomes a default.",
+        "- The `matching` bundle changes two relations together. `common_centroid`, "
+        "`pair_proximity_soft`, and `net_proximity` are separate single-factor controls; "
+        "`comparator_guided` recombines only those evidence-backed choices without the hard `tight` cap.",
         "",
         "## Case definitions",
         "",
     ]
     for case_id, case in INTENT_CASES.items():
-        lines.append(f"- `{case_id}`: {case['description']} Overrides: `{json.dumps(case['relations'], sort_keys=True)}`.")
+        profile = f" Profile: `{case['profile']}`." if case.get("profile") else ""
+        lines.append(
+            f"- `{case_id}`: {case['description']}{profile} "
+            f"Overrides: `{json.dumps(case['relations'], sort_keys=True)}`."
+        )
     return "\n".join(lines) + "\n"
 
 

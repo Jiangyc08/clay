@@ -35,6 +35,20 @@ under an ignored directory and keeps `summary.json` plus `RESULTS_zh.md` as the
 portable report. Use `--resume` to reuse completed per-case artefacts. This
 experiment is not routed-layout, DRC, LVS, PEX, or electrical validation.
 
+For an opt-in, topology-guarded placement profile on dynamically latched comparators:
+
+```bash
+python -m clay.learning.circuit_cli generate \
+    --netlist target.spice --pdk sky130_1v8 --library comparator_library.json \
+    --output out.gds --intent-profile comparator_guided_v1
+```
+
+`comparator_guided_v1` refuses circuits without both a cross-coupled MOS
+regeneration pair and a separate differential input pair. It fills only unset
+relations: common-centroid finger ordering, soft symmetric-pair proximity, and
+local-net HPWL. Explicit decisions already present in the library are preserved;
+the default library and default generation path are unchanged.
+
 **Circuit-general flow (comparator learning, 2026-11-11).** `netlist.py`, `symmetry.py`,
 `diffusion_chains.py`, `passive_primitives.py`, `circuit_library.py`, `circuit_verify.py`,
 `circuit_generate.py` and `circuit_cli.py` accept any netlist the rule pack can construct

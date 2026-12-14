@@ -17,6 +17,10 @@ sys.modules[SPEC.name] = ablation
 SPEC.loader.exec_module(ablation)
 
 from clay.learning.netlist import Device, FlatCircuit  # noqa: E402
+from clay.learning.intent_profiles import (  # noqa: E402
+    COMPARATOR_GUIDED_V1,
+    profile_relations,
+)
 from clay.pdk.semantic import get_pack  # noqa: E402
 
 
@@ -115,6 +119,10 @@ def test_default_matrix_covers_independent_intent_families():
     assert tuple(cases) == (
         "baseline",
         "matching",
+        "common_centroid",
+        "pair_proximity_soft",
+        "net_proximity",
+        "comparator_guided",
         "contact_density",
         "routing_reserve",
         "guard_ring",
@@ -127,6 +135,8 @@ def test_default_matrix_covers_independent_intent_families():
     assert "diff_pair_pattern" not in cases["routing_reserve"]["relations"]
     assert "routing_channel" not in cases["matching"]["relations"]
     assert "contact_density" not in cases["routing_reserve"]["relations"]
+    assert cases["comparator_guided"]["profile"] == COMPARATOR_GUIDED_V1
+    assert cases["comparator_guided"]["relations"] == profile_relations(COMPARATOR_GUIDED_V1)
 
 
 def test_incomplete_artefact_directory_is_not_treated_as_resumable():
