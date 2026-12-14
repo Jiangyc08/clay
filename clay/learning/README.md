@@ -21,6 +21,20 @@
 > 9.8.3296 gives the same area and checks on the JKU test comparator but may
 > pick a different, equally good orientation among tied optima.
 
+Comparator intent ablation (placement-only screening, fixed symmetry mapping):
+
+```bash
+python scripts/run_comparator_intent_ablation.py \
+    --output work/comparator_intent_ablation
+```
+
+The script changes only relation-intent bundles on the open JKU comparator and
+reports area, a terminal-label-bbox HPWL proxy, local verification, and the
+coordinator's proof scope. It writes large per-case GDS/certificate artefacts
+under an ignored directory and keeps `summary.json` plus `RESULTS_zh.md` as the
+portable report. Use `--resume` to reuse completed per-case artefacts. This
+experiment is not routed-layout, DRC, LVS, PEX, or electrical validation.
+
 **Circuit-general flow (comparator learning, 2026-11-11).** `netlist.py`, `symmetry.py`,
 `diffusion_chains.py`, `passive_primitives.py`, `circuit_library.py`, `circuit_verify.py`,
 `circuit_generate.py` and `circuit_cli.py` accept any netlist the rule pack can construct
