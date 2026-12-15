@@ -49,6 +49,33 @@ relations: common-centroid finger ordering, soft symmetric-pair proximity, and
 local-net HPWL. Explicit decisions already present in the library are preserved;
 the default library and default generation path are unchanged.
 
+### Physical routing and signoff
+
+The SKY130 learning constructor now uses the official directional `licon.8a`
+gate-contact enclosure and the conservative 235 nm poly-contact-to-P-diffusion
+clearance from `licon.9 + psdm.5a`. Varactor wells enclose every drawn gate-poly
+shape by the required margin. With `guard_ring=full`, the JKU placement passes
+official Magic `drc(full)` with zero violations; see
+`data/primitive_generalization/comparator_physical_signoff/RESULTS_zh.md`.
+
+`clay.learning.routed_layout` converts learning-flow `li1` terminals to
+rule-sized `mcon + met1` access landings, invokes a native Gridless or
+PathFinder engine, and independently audits final-GDS connectivity:
+
+```bash
+python scripts/route_learning_gds.py \
+    --source-gds work/placed.gds --output work/routed.gds
+
+python scripts/run_sky130_magic_signoff.py \
+    --layout work/routed.gds --schematic work/reference.spice \
+    --work-dir work/signoff --mode both --expand-mos-fingers
+```
+
+Full JKU routing is not yet converged; the physical-signoff report records the
+tested engine settings and exact open/short results. The older ablation table
+was measured before the DRC correction and is retained as a historical screening
+record rather than a current-regression baseline.
+
 **Circuit-general flow (comparator learning, 2026-11-11).** `netlist.py`, `symmetry.py`,
 `diffusion_chains.py`, `passive_primitives.py`, `circuit_library.py`, `circuit_verify.py`,
 `circuit_generate.py` and `circuit_cli.py` accept any netlist the rule pack can construct

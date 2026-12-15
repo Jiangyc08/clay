@@ -1,5 +1,10 @@
 # SKY130 JKU comparator intent ablation
 
+> Historical screening record measured before the official-DRC gate-contact and
+> varactor-well corrections. The relative intent conclusions remain the basis
+> for `comparator_guided_v1`, but the absolute areas are not a current
+> regression baseline after those geometry fixes.
+
 - Sample: `sky130_jku_sar_adc1_adc_comp_latch`
 - PDK: `sky130_1v8`
 - Generated: 2026-12-14T11:28:13.240005+00:00
